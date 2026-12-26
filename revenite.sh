@@ -1,8 +1,8 @@
 #!/bin/sh
 # Revenite installer and updater for Linux.
 #
-#   curl -fsSL https://gabytz777.github.io/iliketobuydomains.xyz/revenite.sh | sh
-#   curl -fsSL https://gabytz777.github.io/iliketobuydomains.xyz/revenite.sh | sh -s -- --uninstall
+#   curl -fsSL https://iliketobuydomains.xyz/revenite.sh | sh
+#   curl -fsSL https://iliketobuydomains.xyz/revenite.sh | sh -s -- --uninstall
 #
 # The Revenite repository is private. Your GitHub account needs access to it:
 # log in with `gh auth login`, or set GH_TOKEN to a token that can read it.
