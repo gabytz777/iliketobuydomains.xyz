@@ -7,8 +7,9 @@
 # The Revenite repository is private. Your GitHub account needs access to it:
 # log in with `gh auth login`, or set GH_TOKEN to a token that can read it.
 #
-# It builds the launcher from the release's source code and installs it for
-# your user only. It needs no root and does not download or start the game.
+# It installs the release's ready-built Linux download, or builds the launcher
+# from source when the release has none that runs here. It installs for your
+# user only, needs no root, and does not download or start the game.
 
 set -eu
 
@@ -52,14 +53,18 @@ uninstall() {
   if [ -d "$base" ]; then say "Your settings, accounts and Core-Backend are still in $base"; fi
 }
 
-check_tools() {
+need() {
+  hint=$1
+  shift
   missing=
-  for tool in curl tar node npm cargo cc; do
+  for tool in "$@"; do
     has "$tool" || missing="$missing $tool"
   done
-  if [ -n "$missing" ]; then
-    die "Missing:$missing. Install Node.js 22+ (node, npm), Rust from https://rustup.rs (cargo) and a C compiler (cc), then run this again."
-  fi
+  [ -z "$missing" ] || die "Missing:$missing. Install $hint, then run this again."
+}
+
+check_tools() {
+  need "Node.js 22+ (node, npm), curl, tar and coreutils" curl tar node npm sha256sum
   node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' ||
     die "Node.js $(node --version) is too old. Install Node.js 22 or newer."
 }
@@ -71,17 +76,42 @@ find_token() {
     die "Revenite is private. Run 'gh auth login' with an account that has access, or set GH_TOKEN, then run this again."
 }
 
+unpack() {
+  rm -rf "$work/source"
+  mkdir "$work/source"
+  tar -xzf "$1" -C "$work/source" --strip-components=1
+}
+
+build_from_source() {
+  need "Rust from https://rustup.rs (cargo) and a C compiler (cc)" cargo cc
+  github -o "$work/source.tar.gz" "$API/tarball/$tag" || die "Could not download the source code of $tag."
+  unpack "$work/source.tar.gz"
+  say "Building the launcher (this can take a few minutes)"
+  (cd "$work/source/launcher" && CARGO_TARGET_DIR="$work/target" cargo build --release --locked) ||
+    die "The build failed; see the messages above. Nothing was changed."
+  cp "$work/target/release/revenite-launcher" "$work/source/"
+}
+
 install_revenite() {
   [ "$(uname -m)" = x86_64 ] || die "Revenite needs an x86_64 PC."
   check_tools
   find_token
 
-  if [ -z "$tag" ]; then
-    release=$(github "$API/releases/latest") ||
-      die "Could not read the latest release. Check your connection and that your GitHub account can open $REPO."
-    tag=$(printf '%s' "$release" |
-      node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).tag_name') || die "Could not read the latest release."
-  fi
+  if [ -n "$tag" ]; then release_url=$API/releases/tags/$tag; else release_url=$API/releases/latest; fi
+  release=$(github "$release_url") ||
+    die "Could not find release ${tag:-latest}. Check the version, your connection and that your GitHub account can open $REPO."
+  # Tag, then the Linux download's URL and SHA-256 when the release has one.
+  # shellcheck disable=SC2016
+  fields=$(printf '%s' "$release" | node -e '
+    const release = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const asset = release.assets.find((a) => a.name.endsWith("-linux-x86_64.tar.gz") && a.digest);
+    console.log([release.tag_name, asset?.url, asset?.digest.replace("sha256:", "")].join(" "));
+  ') || die "Could not read the release."
+  # shellcheck disable=SC2086 # split on purpose; none of the fields has spaces
+  set -- $fields
+  tag=$1
+  asset_url=${2:-}
+  asset_sha=${3:-}
 
   mkdir -p "$base"
   work=$(mktemp -d "$base/.install-XXXXXX")
@@ -90,15 +120,19 @@ install_revenite() {
   trap 'exit 143' TERM
 
   say "Downloading Revenite $tag"
-  github -o "$work/source.tar.gz" "$API/tarball/$tag" ||
-    die "Could not download $tag. Check the version and that your GitHub account can open $REPO."
-  mkdir "$work/source"
-  tar -xzf "$work/source.tar.gz" -C "$work/source" --strip-components=1
-
-  say "Building the launcher (this can take a few minutes)"
-  (cd "$work/source/launcher" && CARGO_TARGET_DIR="$work/target" cargo build --release --locked) ||
-    die "The build failed; see the messages above. Nothing was changed."
-  cp "$work/target/release/revenite-launcher" "$work/source/"
+  if [ -z "$asset_url" ]; then
+    say "This release has no ready-built Linux download."
+    build_from_source
+  else
+    github -H 'Accept: application/octet-stream' -o "$work/release.tar.gz" "$asset_url" || die "Could not download $tag."
+    echo "$asset_sha  $work/release.tar.gz" | sha256sum -c - >/dev/null 2>&1 ||
+      die "The download is damaged (wrong SHA-256). Nothing was changed. Run this again."
+    unpack "$work/release.tar.gz"
+    if ldd "$work/source/revenite-launcher" 2>&1 | grep -q 'not found'; then
+      say "The ready-built launcher does not run on this system."
+      build_from_source
+    fi
+  fi
   for item in $ITEMS; do
     [ -e "$work/source/$item" ] || die "Release $tag has no $item. Nothing was changed."
   done
